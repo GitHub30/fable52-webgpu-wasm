@@ -69,6 +69,7 @@ WebAssembly は WebGPU を直接呼べないため、エンジン本体（シミ
 - **update はどの実装でもほぼ同じ**（約 0.9 ms）。200,000 × 64 バイト = 12.8 MB を毎ステップ読み書きするためメモリ帯域が支配的で、言語やコード形状の差が出ません。
 - **Rust / C / C++ / 手書き WAT / 手書き機械語は誤差の範囲で横並び**。最適化コンパイラ（LLVM）の出力と、素直に手で書いた wasm は、V8 の最適化 JIT を通ると同じ速度になります。「低レベルに手で書けば速い」わけではありません。
 - **「.wasm 直接生成」だけ render が約 1.9 倍速い** のは言語の差ではなく **コード形状の差** です。ジェネレータは 3 つの視錐台判定を `i32.and` で結合して分岐を 1 回にしています。可視率が約 2 割でランダムなため、判定ごとに早期脱出する他の実装は分岐予測ミスで損をしています。裏取りとして C 版のカリングを `&&` 相当の早期 `continue` から `&` 結合に書き換えると、Node 上で render が 2.70 ms → 1.69 ms に縮みました（コミットしている C 版は素直な書き方のままです）。
+- **SIMD128 の自動ベクトル化は効きませんでした**。参考リポジトリにならって C と Rust を `-msimd128` / `+simd128` でビルドして試しましたが、合計 3.67 ms / 3.32 ms と変化なし（ストアの束ね程度にしか使われない）。64 バイト AoS + 分岐ありのループは自動では 4 並列化されないため、効かせるには SoA 配置で手書きする必要があります。そのためコミットしているビルドはスカラーのままです。
 - **サイズは手書きが最小**（WAT 1,970 B、機械語 1,991 B）。Rust が大きいのはスライス境界チェックの panic 経路が残るためです。
 - **実描画（GPU 込み）の fps はこの環境では比較になりません**。コンテナに GPU がなくソフトウェアラスタライザ (SwiftShader) で 1 フレーム約 450 ms かかり、全実装 2.0〜2.5 fps で GPU 律速でした。実 GPU での比較は上記デモページの「ベンチマーク開始」で各自の環境で計測できます（update / render の CPU 時間、GPU 完了待ちの実描画 fps、出力ハッシュの一致確認）。
 
@@ -82,8 +83,10 @@ WebAssembly は WebGPU を直接呼べないため、エンジン本体（シミ
 デモページでベンチマークが終わると、結果は自動的に Cloudflare Workers + D1 に保存されます。
 
 - 保存 API: [`cloudflare/worker.js`](cloudflare/worker.js)（ライブラリなし）、スキーマ: [`cloudflare/schema.sql`](cloudflare/schema.sql)
-- 保存内容: エンジンごとの update / render / 合計 / 実描画 fps / 出力ハッシュに加え、User-Agent、機種名・OS とそのバージョン・CPU アーキテクチャ（UA Client Hints、対応ブラウザのみ）、ブラウザ名とバージョン、GPU 名、コア数、メモリ量、画面サイズ、言語、国。IP アドレスは保存しません
-- 閲覧: [`/api/runs`](https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs)（直近の計測）、[`/api/summary`](https://fable52-webgpu-wasm-bench.6u.workers.dev/api/summary)（エンジン別平均）
+- 保存内容: エンジンごとの update / render / 合計 / 実描画 fps / wasm のインスタンス化時間 / 出力ハッシュに加え、User-Agent、機種名・OS とそのバージョン・CPU アーキテクチャ（UA Client Hints、対応ブラウザのみ）、ブラウザ名とバージョン、GPU 名（WebGPU アダプタ情報と WebGL のアンマスク名）、コア数、メモリ量、画面・描画解像度、DPR、向き、フルスクリーン状態、Wasm SIMD 対応、言語、タイムゾーン、国。IP アドレスは保存しません
+- 計測中は Fullscreen API + Screen Orientation API で自動的に横画面フルスクリーンに切り替え、終了後に戻します（非対応ブラウザではそのまま計測。`?nofullscreen` で無効化）
+- 閲覧: [`/api/runs`](https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs)（直近の計測）、`/api/runs/:id`（端末情報の全項目つき）、[`/api/summary`](https://fable52-webgpu-wasm-bench.6u.workers.dev/api/summary)（エンジン別平均）、`/api/health`。ページ下部の「みんなの計測結果」にも直近 20 件を表示します
+- 計測・保存の構成は [threejs-vs-no-threejs](https://github.com/GitHub30/threejs-vs-no-threejs) を参考にしています
 - 送信元は公開ページと localhost のみ許可。URL に `?nosave` を付けると送信しません
 - デプロイ: 環境変数に Cloudflare の認証情報を入れて `./cloudflare/deploy.sh`（curl で API を直接叩きます。認証情報はリポジトリに含めません）
 

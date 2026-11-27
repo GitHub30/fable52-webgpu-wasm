@@ -116,18 +116,55 @@ window.__game = { get renderer() { return renderer; }, engines, start };   // fo
 const SAVE_URL = 'https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs';
 const params = new URLSearchParams(location.search);
 
+const APP_VERSION = '1.1.0';
+const API = SAVE_URL.replace(/\/runs$/, '');
+
+// Unmasked WebGL renderer string: usually the most readable GPU name.
+function webglInfo() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2') ?? document.createElement('canvas').getContext('webgl');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    const info = {
+      webglRenderer: gl?.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? null,
+      webglVendor: gl?.getParameter(ext ? ext.UNMASKED_VENDOR_WEBGL : gl.VENDOR) ?? null,
+    };
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return info;
+  } catch { return {}; }
+}
+
+// () -> v128 { i32.const 0; i8x16.splat; i8x16.popcnt }: validates only with SIMD128
+const wasmSimd = () => WebAssembly.validate(new Uint8Array(
+  [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+
 // Device description stored with each run. The user-agent string itself is
 // taken from the request header by the server.
-async function describeDevice() {
+async function describeDevice(fs) {
   const d = {
+    pageUrl: location.origin + location.pathname,
     cores: navigator.hardwareConcurrency ?? null,
     memoryGb: navigator.deviceMemory ?? null,
-    screen: `${screen.width}x${screen.height}@${devicePixelRatio}`,
-    language: navigator.language,
+    maxTouchPoints: navigator.maxTouchPoints ?? null,
+    screenWidth: screen.width, screenHeight: screen.height,
+    viewportWidth: canvas.width, viewportHeight: canvas.height,
+    dpr: devicePixelRatio,
+    orientation: screen.orientation?.type ?? (innerWidth >= innerHeight ? 'landscape' : 'portrait'),
+    fullscreen: fs.fullscreen, orientationLocked: fs.orientationLocked,
     offscreen: params.has('offscreen'),
+    wasmSimd: wasmSimd(),
+    language: navigator.language,
+    languages: navigator.languages?.slice(0, 5),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
+    webgpu: !!navigator.gpu,
+    ...webglInfo(),
   };
   const info = renderer?.adapterInfo;
-  if (info) Object.assign(d, { gpuVendor: info.vendor, gpuArchitecture: info.architecture, gpuDevice: info.device, gpuDescription: info.description });
+  if (info) {
+    Object.assign(d, {
+      gpuVendor: info.vendor, gpuArchitecture: info.architecture, gpuDevice: info.device, gpuDescription: info.description,
+      gpuFallback: renderer.isFallbackAdapter,
+    });
+  }
   const uad = navigator.userAgentData;           // UA client hints (Chromium): model, OS version, CPU
   if (uad) {
     d.mobile = uad.mobile;
@@ -137,6 +174,7 @@ async function describeDevice() {
       d.model = h.model;
       d.platformVersion = h.platformVersion;
       d.architecture = [h.architecture, h.bitness].filter(Boolean).join('-');
+      d.brands = h.fullVersionList;
       const brand = (h.fullVersionList ?? []).filter((b) => !/not.?a.?brand/i.test(b.brand)).pop();
       if (brand) d.browser = `${brand.brand} ${brand.version}`;
     } catch { /* hints denied: the user-agent string is still stored */ }
@@ -146,19 +184,77 @@ async function describeDevice() {
   return d;
 }
 
-async function saveRun(n, rows) {
+// Benchmarks run in landscape fullscreen where the browser allows it, so
+// that every device renders a comparable, uncluttered viewport.
+// Must be called synchronously from the click handler (user gesture).
+function enterFullscreen() {
+  const stage = $('stage');
+  const request = stage.requestFullscreen ?? stage.webkitRequestFullscreen;
+  if (!request || params.has('nofullscreen')) return Promise.resolve({ fullscreen: false, orientationLocked: false });
+  return Promise.resolve(request.call(stage)).then(async () => {
+    const orientationLocked = await (screen.orientation?.lock?.('landscape').then(() => true, () => false) ?? false);
+    await new Promise((r) => setTimeout(r, 400));          // let the transition settle
+    return { fullscreen: !!(document.fullscreenElement ?? document.webkitFullscreenElement), orientationLocked };
+  }, () => ({ fullscreen: false, orientationLocked: false }));
+}
+
+async function exitFullscreen() {
+  try { screen.orientation?.unlock?.(); } catch { /* not locked */ }
+  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  else if (document.webkitFullscreenElement) document.webkitExitFullscreen();
+}
+
+// ---- recent runs from all devices
+const cell = (text, cls) => { const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; return td; };
+const gpuLabel = (run) => {
+  const raw = run.webgl_renderer || run.gpu_description || [run.gpu_vendor, run.gpu_architecture].filter(Boolean).join(' ') || '-';
+  const short = raw.replace(/^ANGLE \(([^,]+), /, '').replace(/ \(0x[0-9a-f]+\).*$/i, '').replace(/, (Direct3D|OpenGL|Vulkan|Metal).*$/, '').replace(/\)$/, '');
+  return (/swiftshader/i.test(raw) ? 'SwiftShader (software)' : short || raw).slice(0, 44);
+};
+const deviceLabel = (run) => [run.model, run.platform && `${run.platform}${run.platform_version ? ` ${run.platform_version.split('.')[0]}` : ''}`, run.browser?.replace(/\.\d+\.\d+\.\d+$/, '')]
+  .filter(Boolean).join(' · ') || (run.user_agent ?? '-').slice(0, 44);
+
+async function showRecent() {
+  try {
+    const { runs, totalRuns } = await (await fetch(`${API}/runs?limit=20`)).json();
+    const table = document.createElement('table');
+    const head = table.insertRow();
+    for (const h of ['#', '日時', '端末', 'GPU', '数', ...engines.map((e) => e.name)]) {
+      const th = document.createElement('th'); th.textContent = h; if (h === '端末' || h === 'GPU') th.className = 'l'; head.append(th);
+    }
+    for (const run of runs) {
+      const tr = table.insertRow();
+      const totals = engines.map((e) => run.results.find((r) => r.engine === e.id)?.total_ms ?? null);
+      const fastest = Math.min(...totals.filter((t) => t !== null));
+      tr.append(cell(run.id), cell(new Date(run.created_at).toLocaleString()), cell(deviceLabel(run), 'l'), cell(gpuLabel(run), 'l'),
+        cell(run.entities.toLocaleString()), ...totals.map((t) => cell(t === null ? '-' : fmt(t, 2), t === fastest ? 'ok' : '')));
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'tablewrap';
+    wrap.append(table);
+    $('recent').replaceChildren(wrap);
+    $('recentTitle').textContent = `みんなの計測結果（全 ${totalRuns} 件中の直近 ${runs.length} 件、合計 ms/frame）`;
+  } catch {
+    $('recent').textContent = '取得できませんでした';
+  }
+}
+showRecent();
+
+async function saveRun(n, rows, fs) {
   if (params.has('nosave')) return '（保存はスキップ）';
   try {
     const body = {
+      appVersion: APP_VERSION,
       n,
-      device: await describeDevice(),
-      rows: rows.map(({ id, update, render, total, best, visible, fps, cpuMs, size, checksum }) =>
-        ({ id, update, render, total, best, visible, fps, cpuMs, size, checksum })),
+      device: await describeDevice(fs),
+      rows: rows.map(({ id, update, render, total, best, visible, fps, cpuMs, size, checksum, instantiateMs }) =>
+        ({ id, update, render, total, best, visible, fps, cpuMs, size, checksum, instantiateMs })),
     };
     const res = await fetch(SAVE_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const out = await res.json();
     if (!res.ok) throw new Error(out.error ?? res.status);
     window.__saved = out;
+    showRecent();
     return `結果を保存しました (#${out.id})`;
   } catch (err) {
     window.__saved = { error: String(err) };
@@ -194,36 +290,44 @@ function showResults(n, rows) {
 }
 
 async function runBenchmark() {
+  const entering = enterFullscreen();            // before any await: needs the click's user activation
   const n = +$('benchCount').value;
   const yieldUi = () => new Promise((r) => setTimeout(r, 0));
   paused = true;
   $('run').disabled = true;
   $('progress').hidden = false;
+  const say = (text) => { $('status').textContent = text; $('hud').textContent = text; };
+  let fs = { fullscreen: false, orientationLocked: false };
   try {
-    $('status').textContent = 'CPU 計測中…';
+    fs = await entering;
+    say('CPU 計測中…');
     const cpu = await cpuBench(engines, {
       n,
       onProgress: async (done, total) => { $('progress').value = (done / total) * 0.7; await yieldUi(); },
     });
-    const rows = cpu.map((r, k) => ({ ...r, name: engines[k].name, size: engines[k].size }));
+    const rows = cpu.map((r, k) => ({ ...r, name: engines[k].name, size: engines[k].size, instantiateMs: engines[k].instantiateMs }));
     for (const [k, engine] of engines.entries()) {
       rows[k].checksum = checksum(engine.x, n);
       if (renderer) {
-        $('status').textContent = `実描画計測中… ${engine.name}`;
+        say(`実描画計測中… ${engine.name}`);
         resize();
         Object.assign(rows[k], await pipelineBench(engine, renderer, { n }));
       }
       $('progress').value = 0.7 + ((k + 1) / engines.length) * 0.3;
       await yieldUi();
     }
+    // describe the device while still in the fullscreen layout that was measured
+    const saving = saveRun(n, rows, fs);
+    await exitFullscreen();
     showResults(n, rows);
     $('status').textContent = '完了・保存中…';
-    $('status').textContent = `完了・${await saveRun(n, rows)}`;
+    $('status').textContent = `完了・${await saving}`;
     window.__bench = { n, userAgent: navigator.userAgent, gpu: renderer ? [renderer.adapterInfo.vendor, renderer.adapterInfo.architecture, renderer.adapterInfo.description].filter(Boolean).join(' ') : null, rows };
   } catch (err) {
     $('status').textContent = `失敗: ${err.message}`;
     window.__bench = { error: String(err) };
   } finally {
+    await exitFullscreen();
     $('progress').hidden = true;
     $('run').disabled = false;
     start(current);

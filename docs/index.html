@@ -27,6 +27,7 @@
   button.engine[aria-pressed="true"] { border-color: var(--accent); background: #1a2440; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #06101f; font-weight: 600; }
   #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #080b12; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; touch-action: none; }
+  #stage:fullscreen { border: 0; border-radius: 0; aspect-ratio: auto; width: 100vw; height: 100vh; }
   #stage canvas { width: 100%; height: 100%; display: block; }
   #hud { position: absolute; left: 10px; top: 8px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre; text-shadow: 0 1px 3px #000; pointer-events: none; }
   #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--dim); }
@@ -39,6 +40,8 @@
   table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
   th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
   th:first-child, td:first-child { text-align: left; }
+  #recent td, #recent th { font-size: 12px; padding: 5px 8px; }
+  td.l, th.l { text-align: left; }
   th { color: var(--dim); font-weight: 500; font-size: 13px; }
   tr.fastest td:first-child::after { content: " ★"; color: var(--good); }
   .bars { margin: 14px 0; display: grid; grid-template-columns: max-content 1fr max-content; gap: 6px 10px; align-items: center; font-size: 13px; }
@@ -80,8 +83,8 @@
   </div>
 
   <h2>ベンチマーク</h2>
-  <p>お使いのブラウザ上で全エンジンを同じ台本（固定シード・固定入力）で実行して計測します。</p>
-  <p style="font-size:13px">計測が終わると、結果と端末情報（User-Agent、機種名・OS・CPU アーキテクチャ、GPU 名、コア数、メモリ量、画面サイズ、言語、国）が自動的に集計用サーバー (Cloudflare) に保存されます。IP アドレスは保存しません。
+  <p>お使いのブラウザ上で全エンジンを同じ台本（固定シード・固定入力）で実行して計測します。計測中は自動的に横画面フルスクリーンに切り替わり、終了後に元へ戻ります。</p>
+  <p style="font-size:13px">計測が終わると、結果と端末情報（User-Agent、機種名・OS・CPU アーキテクチャ、GPU 名、コア数、メモリ量、画面・描画解像度、言語、タイムゾーン、国）が自動的に集計用サーバー (Cloudflare) に保存されます。IP アドレスは保存しません。
     <a href="https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs">保存済みデータ</a>・<a href="https://fable52-webgpu-wasm-bench.6u.workers.dev/api/summary">集計</a></p>
   <div class="row">
     <label>エンティティ数
@@ -94,6 +97,9 @@
     <span id="status" style="color:var(--dim)"></span>
   </div>
   <div id="results"></div>
+  <h2 id="recentTitle">みんなの計測結果</h2>
+  <div id="recent" style="color:var(--dim);font-size:13px">読み込み中…</div>
+  <h2>計測項目</h2>
   <ul>
     <li><b>update</b>: 1 ステップ分の物理更新（移動・壁反射・回転・プレイヤーとの当たり判定）</li>
     <li><b>render</b>: ビュー射影行列の計算 + 全エンティティの視錐台カリング + 可視分のインスタンス行列書き出し</li>

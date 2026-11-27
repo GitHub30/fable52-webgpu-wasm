@@ -19,8 +19,9 @@ const UNIFORM_BYTES = 80;
 export async function loadEngine(id) {
   const res = await fetch(new URL(`wasm/${id}.wasm`, import.meta.url));
   const bytes = await res.arrayBuffer();
+  const t0 = performance.now();
   const { instance } = await WebAssembly.instantiate(bytes, {});
-  return { id, x: instance.exports, size: bytes.byteLength };
+  return { id, x: instance.exports, size: bytes.byteLength, instantiateMs: performance.now() - t0 };
 }
 
 const SHADER = /* wgsl */ `
@@ -116,6 +117,7 @@ export async function createRenderer(canvas, { offscreen = false } = {}) {
   return {
     device,
     adapterInfo: adapter.info ?? {},
+    isFallbackAdapter: adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter ?? null,
     // Offscreen mode only: RGBA8 pixels of the last frame.
     async readPixels() {
       const { width, height } = canvas;
