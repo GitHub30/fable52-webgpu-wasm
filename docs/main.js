@@ -166,7 +166,7 @@ async function runBenchmark() {
     }
     showResults(n, rows);
     $('status').textContent = '完了';
-    window.__bench = { n, userAgent: navigator.userAgent, gpu: renderer?.adapterInfo?.description ?? null, rows };
+    window.__bench = { n, userAgent: navigator.userAgent, gpu: renderer ? [renderer.adapterInfo.vendor, renderer.adapterInfo.architecture, renderer.adapterInfo.description].filter(Boolean).join(' ') : null, rows };
   } catch (err) {
     $('status').textContent = `失敗: ${err.message}`;
     window.__bench = { error: String(err) };
