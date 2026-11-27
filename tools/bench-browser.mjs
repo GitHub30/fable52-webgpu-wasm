@@ -1,5 +1,6 @@
 // Runs the page's own benchmark in headless Chromium and prints the result.
-//   node tools/bench-browser.mjs [entities] [--json out.json]
+//   node tools/bench-browser.mjs [entities] [--json out.json] [--save]
+// Results are only uploaded to the shared database with --save.
 // Dev tool only: uses the Playwright that is installed on the machine to
 // drive the browser. WebGPU runs on SwiftShader (software) with offscreen
 // rendering, because a headless container has neither a GPU nor a display.
@@ -16,9 +17,10 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 page.on('pageerror', (e) => console.error('page error:', e.message));
-await page.goto(`http://localhost:8791/?offscreen&autobench=${n}`);
+await page.goto(`http://localhost:8791/?offscreen&autobench=${n}${process.argv.includes('--save') ? '' : '&nosave'}`);
 await page.waitForFunction(() => window.__bench, null, { timeout: 600000 });
 const result = await page.evaluate(() => window.__bench);
+const saved = await page.evaluate(() => window.__saved ?? null);
 await browser.close();
 server.close();
 if (result.error) { console.error(result.error); process.exit(1); }
@@ -30,4 +32,5 @@ console.table(result.rows.map((r) => ({
   relative: +(r.total / fastest).toFixed(2), 'pipeline fps': r.fps ? +r.fps.toFixed(1) : null,
   'pipeline cpu ms': r.cpuMs ? +r.cpuMs.toFixed(3) : null, checksum: r.checksum,
 })));
+if (saved) console.log('saved:', JSON.stringify(saved));
 if (jsonAt > 0) writeFileSync(process.argv[jsonAt + 1], JSON.stringify(result, null, 2));

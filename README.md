@@ -77,6 +77,16 @@ WebAssembly は WebGPU を直接呼べないため、エンジン本体（シミ
 - 検証済み: 6 実装の出力ビット一致、ヘッドレス Chromium + WebGPU (SwiftShader) でのオフスクリーン描画（上のスクリーンショット）、ページ内ベンチマークの実行。
 - 未検証: 実 GPU・実ディスプレイでのキャンバス表示。このコンテナのヘッドレス Chromium では WebGPU のキャンバス表示（スワップチェーン）自体が GPU プロセスごと落ちるため、描画確認とブラウザ計測は `?offscreen`（テクスチャへ描画）で行いました。
 
+## ベンチマーク結果の自動保存 (Cloudflare)
+
+デモページでベンチマークが終わると、結果は自動的に Cloudflare Workers + D1 に保存されます。
+
+- 保存 API: [`cloudflare/worker.js`](cloudflare/worker.js)（ライブラリなし）、スキーマ: [`cloudflare/schema.sql`](cloudflare/schema.sql)
+- 保存内容: エンジンごとの update / render / 合計 / 実描画 fps / 出力ハッシュに加え、User-Agent、機種名・OS とそのバージョン・CPU アーキテクチャ（UA Client Hints、対応ブラウザのみ）、ブラウザ名とバージョン、GPU 名、コア数、メモリ量、画面サイズ、言語、国。IP アドレスは保存しません
+- 閲覧: [`/api/runs`](https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs)（直近の計測）、[`/api/summary`](https://fable52-webgpu-wasm-bench.6u.workers.dev/api/summary)（エンジン別平均）
+- 送信元は公開ページと localhost のみ許可。URL に `?nosave` を付けると送信しません
+- デプロイ: 環境変数に Cloudflare の認証情報を入れて `./cloudflare/deploy.sh`（curl で API を直接叩きます。認証情報はリポジトリに含めません）
+
 ## ビルドと実行
 
 ```bash
@@ -95,6 +105,7 @@ node tools/bench-browser.mjs    # ヘッドレス Chromium でページ内ベン
 ```
 engines/   6 つのエンジン実装（上の表）
 docs/      GitHub Pages で配信するサイト: index.html, main.js, host.js (WebGPU), bench.js, wasm/*.wasm
+cloudflare/ 計測結果を保存する Worker + D1 スキーマ + デプロイスクリプト
 tools/     verify (ビット一致検証), bench-node, bench-browser, hex2bin, serve
 results/   計測結果の JSON
 ```

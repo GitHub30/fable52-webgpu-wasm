@@ -81,6 +81,8 @@
 
   <h2>ベンチマーク</h2>
   <p>お使いのブラウザ上で全エンジンを同じ台本（固定シード・固定入力）で実行して計測します。</p>
+  <p style="font-size:13px">計測が終わると、結果と端末情報（User-Agent、機種名・OS・CPU アーキテクチャ、GPU 名、コア数、メモリ量、画面サイズ、言語、国）が自動的に集計用サーバー (Cloudflare) に保存されます。IP アドレスは保存しません。
+    <a href="https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs">保存済みデータ</a>・<a href="https://fable52-webgpu-wasm-bench.6u.workers.dev/api/summary">集計</a></p>
   <div class="row">
     <label>エンティティ数
       <select id="benchCount">

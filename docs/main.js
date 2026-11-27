@@ -113,6 +113,58 @@ requestAnimationFrame(tick);
 window.__game = { get renderer() { return renderer; }, engines, start };   // for tools/
 
 // -------------------------------------------------------------- benchmark
+const SAVE_URL = 'https://fable52-webgpu-wasm-bench.6u.workers.dev/api/runs';
+const params = new URLSearchParams(location.search);
+
+// Device description stored with each run. The user-agent string itself is
+// taken from the request header by the server.
+async function describeDevice() {
+  const d = {
+    cores: navigator.hardwareConcurrency ?? null,
+    memoryGb: navigator.deviceMemory ?? null,
+    screen: `${screen.width}x${screen.height}@${devicePixelRatio}`,
+    language: navigator.language,
+    offscreen: params.has('offscreen'),
+  };
+  const info = renderer?.adapterInfo;
+  if (info) Object.assign(d, { gpuVendor: info.vendor, gpuArchitecture: info.architecture, gpuDevice: info.device, gpuDescription: info.description });
+  const uad = navigator.userAgentData;           // UA client hints (Chromium): model, OS version, CPU
+  if (uad) {
+    d.mobile = uad.mobile;
+    d.platform = uad.platform;
+    try {
+      const h = await uad.getHighEntropyValues(['model', 'platformVersion', 'architecture', 'bitness', 'fullVersionList']);
+      d.model = h.model;
+      d.platformVersion = h.platformVersion;
+      d.architecture = [h.architecture, h.bitness].filter(Boolean).join('-');
+      const brand = (h.fullVersionList ?? []).filter((b) => !/not.?a.?brand/i.test(b.brand)).pop();
+      if (brand) d.browser = `${brand.brand} ${brand.version}`;
+    } catch { /* hints denied: the user-agent string is still stored */ }
+  } else {
+    d.platform = navigator.platform;
+  }
+  return d;
+}
+
+async function saveRun(n, rows) {
+  if (params.has('nosave')) return '（保存はスキップ）';
+  try {
+    const body = {
+      n,
+      device: await describeDevice(),
+      rows: rows.map(({ id, update, render, total, best, visible, fps, cpuMs, size, checksum }) =>
+        ({ id, update, render, total, best, visible, fps, cpuMs, size, checksum })),
+    };
+    const res = await fetch(SAVE_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error ?? res.status);
+    window.__saved = out;
+    return `結果を保存しました (#${out.id})`;
+  } catch (err) {
+    window.__saved = { error: String(err) };
+    return `結果の保存に失敗しました (${err.message})`;
+  }
+}
 function showResults(n, rows) {
   const fastest = Math.min(...rows.map((r) => r.total));
   const slowest = Math.max(...rows.map((r) => r.total));
@@ -165,7 +217,8 @@ async function runBenchmark() {
       await yieldUi();
     }
     showResults(n, rows);
-    $('status').textContent = '完了';
+    $('status').textContent = '完了・保存中…';
+    $('status').textContent = `完了・${await saveRun(n, rows)}`;
     window.__bench = { n, userAgent: navigator.userAgent, gpu: renderer ? [renderer.adapterInfo.vendor, renderer.adapterInfo.architecture, renderer.adapterInfo.description].filter(Boolean).join(' ') : null, rows };
   } catch (err) {
     $('status').textContent = `失敗: ${err.message}`;
@@ -178,8 +231,8 @@ async function runBenchmark() {
   }
 }
 $('run').onclick = runBenchmark;
-if (new URLSearchParams(location.search).has('autobench')) {
-  const n = new URLSearchParams(location.search).get('autobench');
+if (params.has('autobench')) {
+  const n = params.get('autobench');
   if ([...$('benchCount').options].some((o) => o.value === n)) $('benchCount').value = n;
   runBenchmark();
 }
