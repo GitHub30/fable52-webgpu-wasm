@@ -1,0 +1,185 @@
+import { ENGINES, loadEngine, createRenderer } from './host.js';
+import { cpuBench, pipelineBench, checksum, scriptedInput } from './bench.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('canvas');
+const fmt = (v, d = 3) => v.toFixed(d);
+
+const engines = await Promise.all(ENGINES.map(async (meta) => ({ ...meta, ...(await loadEngine(meta.id)) })));
+
+let renderer = null;
+try {
+  renderer = await createRenderer(canvas, { offscreen: new URLSearchParams(location.search).has('offscreen') });
+  renderer.device.lost.then((info) => {
+    renderer = null;
+    $('msg').style.display = 'flex';
+    $('msg').textContent = `GPU デバイスが失われました (${info.message})。ページを再読み込みしてください。`;
+  });
+  const info = renderer.adapterInfo;
+  $('adapter').textContent = `GPU: ${[info.vendor, info.architecture, info.description].filter(Boolean).join(' ') || '不明'}`;
+} catch (err) {
+  $('msg').style.display = 'flex';
+  $('msg').textContent = `${err.message}。描画はできませんが、下の CPU ベンチマークは実行できます。`;
+  $('help').hidden = true;
+}
+
+// ------------------------------------------------------------------- game
+let current = engines[0];
+let count = +$('count').value;
+let input = 0;
+let autopilot = true;      // demo flight until the first key / touch
+let frameNo = 0;
+let paused = false;
+
+function start(engine) {
+  current = engine;
+  engine.x.init(count, (Math.random() * 2 ** 32) >>> 0);
+  renderer?.useEngine(engine);
+  for (const b of $('engines').children) b.setAttribute('aria-pressed', b.dataset.id === engine.id);
+}
+
+for (const engine of engines) {
+  const b = document.createElement('button');
+  b.className = 'engine';
+  b.dataset.id = engine.id;
+  b.innerHTML = `${engine.name}<small>${engine.note}・${engine.size.toLocaleString()} B</small>`;
+  b.onclick = () => start(engine);
+  $('engines').append(b);
+}
+$('count').onchange = () => { count = +$('count').value; start(current); };
+
+const KEYS = {
+  KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2,
+  KeyD: 4, ArrowRight: 4, KeyA: 8, ArrowLeft: 8,
+  Space: 16, KeyE: 16, ShiftLeft: 32, ShiftRight: 32, KeyQ: 32,
+};
+addEventListener('keydown', (e) => {
+  const bit = KEYS[e.code];
+  if (!bit || e.target.tagName === 'SELECT') return;
+  input |= bit; autopilot = false; e.preventDefault();
+});
+addEventListener('keyup', (e) => { input &= ~(KEYS[e.code] ?? 0); });
+addEventListener('blur', () => { input = 0; });
+for (const b of document.querySelectorAll('#pad button')) {
+  const bit = +b.dataset.bit;
+  b.onpointerdown = (e) => { input |= bit; autopilot = false; b.setPointerCapture(e.pointerId); };
+  b.onpointerup = b.onpointercancel = () => { input &= ~bit; };
+}
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+
+const STEP = 1000 / 60;
+let last = performance.now(), acc = 0;
+let fps = 0, simMs = 0, drawMs = 0, hudAt = 0;
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  if (paused) { last = now; return; }
+  resize();
+  const dt = Math.min(now - last, 100);
+  last = now;
+  acc += dt;
+  const t0 = performance.now();
+  let steps = 0;
+  while (acc >= STEP && steps < 4) {            // fixed 60 Hz simulation
+    current.x.update(autopilot ? scriptedInput(frameNo) : input);
+    acc -= STEP; steps++; frameNo++;
+  }
+  if (steps === 4) acc = 0;
+  const t1 = performance.now();
+  const visible = renderer ? renderer.frame(current) : 0;
+  const t2 = performance.now();
+  fps += (1000 / Math.max(dt, 0.001) - fps) * 0.05;
+  if (steps) simMs += ((t1 - t0) / steps - simMs) * 0.05;
+  drawMs += (t2 - t1 - drawMs) * 0.05;
+  if (now - hudAt > 200) {
+    hudAt = now;
+    $('hud').textContent =
+      `${current.name}\n` +
+      `${fps.toFixed(0)} fps\n` +
+      `update ${fmt(simMs)} ms/step\n` +
+      `cull+draw ${fmt(drawMs)} ms\n` +
+      `visible ${visible.toLocaleString()} / ${count.toLocaleString()}\n` +
+      `score ${current.x.score()}` + (autopilot ? '\n(デモ飛行中 — キーを押すと操作開始)' : '');
+  }
+}
+start(current);
+requestAnimationFrame(tick);
+window.__game = { get renderer() { return renderer; }, engines, start };   // for tools/
+
+// -------------------------------------------------------------- benchmark
+function showResults(n, rows) {
+  const fastest = Math.min(...rows.map((r) => r.total));
+  const slowest = Math.max(...rows.map((r) => r.total));
+  const sums = new Set(rows.map((r) => r.checksum));
+  const hasGpu = rows.some((r) => r.fps);
+  const table = `
+    <div class="tablewrap"><table>
+      <tr><th>実装</th><th>update (ms)</th><th>render (ms)</th><th>合計 (ms/frame)</th><th>相対</th>
+          ${hasGpu ? '<th>実描画 (fps)</th>' : ''}<th>.wasm (B)</th><th>検証</th></tr>
+      ${rows.map((r) => `<tr class="${r.total === fastest ? 'fastest' : ''}">
+        <td>${r.name}</td><td>${fmt(r.update)}</td><td>${fmt(r.render)}</td><td>${fmt(r.total)}</td>
+        <td>${fmt(r.total / fastest, 2)}×</td>
+        ${hasGpu ? `<td>${r.fps ? fmt(r.fps, 1) : '-'}</td>` : ''}
+        <td>${r.size.toLocaleString()}</td>
+        <td class="${sums.size === 1 ? 'ok' : 'ng'}">${r.checksum}</td></tr>`).join('')}
+    </table></div>`;
+  const bars = `
+    <div class="bars">${rows.map((r) => `
+      <span>${r.name}</span>
+      <span class="bar"><i class="u" style="width:${(r.update / slowest) * 100}%"></i><i class="r" style="width:${(r.render / slowest) * 100}%"></i></span>
+      <span>${fmt(r.total)} ms</span>`).join('')}
+    </div>
+    <div class="legend"><span><i style="background:var(--update)"></i>update</span><span><i style="background:var(--render)"></i>render</span>
+      <span>エンティティ ${n.toLocaleString()} 個・1 フレームあたりの CPU 時間（中央値、短いほど速い）</span></div>`;
+  $('results').innerHTML = bars + table +
+    `<p class="${sums.size === 1 ? 'ok' : 'ng'}">${sums.size === 1 ? '✔ 全エンジンの出力がビット単位で一致しました' : '✘ エンジン間で出力が一致しません'}</p>`;
+}
+
+async function runBenchmark() {
+  const n = +$('benchCount').value;
+  const yieldUi = () => new Promise((r) => setTimeout(r, 0));
+  paused = true;
+  $('run').disabled = true;
+  $('progress').hidden = false;
+  try {
+    $('status').textContent = 'CPU 計測中…';
+    const cpu = await cpuBench(engines, {
+      n,
+      onProgress: async (done, total) => { $('progress').value = (done / total) * 0.7; await yieldUi(); },
+    });
+    const rows = cpu.map((r, k) => ({ ...r, name: engines[k].name, size: engines[k].size }));
+    for (const [k, engine] of engines.entries()) {
+      rows[k].checksum = checksum(engine.x, n);
+      if (renderer) {
+        $('status').textContent = `実描画計測中… ${engine.name}`;
+        resize();
+        Object.assign(rows[k], await pipelineBench(engine, renderer, { n }));
+      }
+      $('progress').value = 0.7 + ((k + 1) / engines.length) * 0.3;
+      await yieldUi();
+    }
+    showResults(n, rows);
+    $('status').textContent = '完了';
+    window.__bench = { n, userAgent: navigator.userAgent, gpu: renderer?.adapterInfo?.description ?? null, rows };
+  } catch (err) {
+    $('status').textContent = `失敗: ${err.message}`;
+    window.__bench = { error: String(err) };
+  } finally {
+    $('progress').hidden = true;
+    $('run').disabled = false;
+    start(current);
+    paused = false;
+  }
+}
+$('run').onclick = runBenchmark;
+if (new URLSearchParams(location.search).has('autobench')) {
+  const n = new URLSearchParams(location.search).get('autobench');
+  if ([...$('benchCount').options].some((o) => o.value === n)) $('benchCount').value = n;
+  runBenchmark();
+}

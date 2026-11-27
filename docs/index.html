@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebGPU × WebAssembly 自作 3D ゲームエンジン 6 言語ベンチマーク</title>
+<meta name="description" content="Rust / C / C++ / アセンブリ / 機械語 / .wasm 直接生成 の 6 通りで書いた同一仕様の 3D ゲームエンジンを WebGPU で動かして比較">
+<style>
+  :root {
+    --bg: #0b0e17; --panel: #131827; --line: #252c42; --text: #e6e9f2; --dim: #8e97b3;
+    --accent: #6ea8ff; --update: #6ea8ff; --render: #f2b45a; --good: #5fd39a; --bad: #ff7a7a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 36px 0 10px; }
+  p { margin: 6px 0; color: var(--dim); }
+  a { color: var(--accent); }
+  code { background: var(--panel); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  button, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.engine { text-align: left; line-height: 1.25; }
+  button.engine small { display: block; color: var(--dim); font-size: 11px; }
+  button.engine[aria-pressed="true"] { border-color: var(--accent); background: #1a2440; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #06101f; font-weight: 600; }
+  #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #080b12; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; touch-action: none; }
+  #stage canvas { width: 100%; height: 100%; display: block; }
+  #hud { position: absolute; left: 10px; top: 8px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre; text-shadow: 0 1px 3px #000; pointer-events: none; }
+  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--dim); }
+  #help { position: absolute; right: 10px; top: 8px; font-size: 12px; color: var(--dim); text-align: right; text-shadow: 0 1px 3px #000; pointer-events: none; }
+  #pad { position: absolute; left: 0; right: 0; bottom: 8px; display: flex; justify-content: space-between; padding: 0 8px; pointer-events: none; }
+  #pad div { display: grid; grid-template-columns: repeat(2, 44px); gap: 6px; pointer-events: auto; }
+  #pad button { width: 44px; height: 44px; padding: 0; background: #131827b0; user-select: none; -webkit-user-select: none; }
+  @media (hover: hover) and (pointer: fine) { #pad { display: none; } }
+  .tablewrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--dim); font-weight: 500; font-size: 13px; }
+  tr.fastest td:first-child::after { content: " ★"; color: var(--good); }
+  .bars { margin: 14px 0; display: grid; grid-template-columns: max-content 1fr max-content; gap: 6px 10px; align-items: center; font-size: 13px; }
+  .bar { display: flex; height: 16px; border-radius: 4px; overflow: hidden; background: var(--panel); }
+  .bar i { display: block; height: 100%; }
+  .bar .u { background: var(--update); } .bar .r { background: var(--render); margin-left: 2px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--dim); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+  progress { width: 220px; }
+  .ok { color: var(--good); } .ng { color: var(--bad); }
+  ul { color: var(--dim); padding-left: 20px; margin: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>WebGPU × WebAssembly 自作 3D ゲームエンジン — 6 言語ベンチマーク</h1>
+  <p>同一仕様の 3D ゲームエンジン（物理更新・カメラ・視錐台カリング・インスタンス行列生成）を 6 通りの方法で実装し、まったく同じ WebGPU ホストで描画しています。ライブラリ・フレームワークは一切不使用。
+    <a href="https://github.com/GitHub30/fable52-webgpu-wasm">ソースコード</a></p>
+
+  <div class="row" id="engines"></div>
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="hud"></div>
+    <div id="help">W/S 前進・後退　A/D 旋回　Space/Shift 上昇・下降<br>キューブに触れると回収（スコア）</div>
+    <div id="msg"></div>
+    <div id="pad">
+      <div><button data-bit="8">◀</button><button data-bit="4">▶</button><button data-bit="32">▼</button><button data-bit="16">▲</button></div>
+      <div><button data-bit="1">前</button><button data-bit="2">後</button></div>
+    </div>
+  </div>
+  <div class="row">
+    <label>エンティティ数
+      <select id="count">
+        <option value="2000">2,000</option><option value="20000" selected>20,000</option>
+        <option value="100000">100,000</option><option value="200000">200,000</option>
+      </select>
+    </label>
+    <span id="adapter" style="color:var(--dim);font-size:12px"></span>
+  </div>
+
+  <h2>ベンチマーク</h2>
+  <p>お使いのブラウザ上で全エンジンを同じ台本（固定シード・固定入力）で実行して計測します。</p>
+  <div class="row">
+    <label>エンティティ数
+      <select id="benchCount">
+        <option value="50000">50,000</option><option value="100000">100,000</option><option value="200000" selected>200,000</option>
+      </select>
+    </label>
+    <button class="primary" id="run">ベンチマーク開始</button>
+    <progress id="progress" value="0" max="1" hidden></progress>
+    <span id="status" style="color:var(--dim)"></span>
+  </div>
+  <div id="results"></div>
+  <ul>
+    <li><b>update</b>: 1 ステップ分の物理更新（移動・壁反射・回転・プレイヤーとの当たり判定）</li>
+    <li><b>render</b>: ビュー射影行列の計算 + 全エンティティの視錐台カリング + 可視分のインスタンス行列書き出し</li>
+    <li><b>実描画</b>: update + render + GPU バッファ転送 + 描画を、GPU の完了を待ちながら連続実行（垂直同期の上限なし）</li>
+    <li><b>検証</b>: GPU に渡すバッファのハッシュ。全エンジンで一致＝ビット単位で同じ計算結果</li>
+  </ul>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>
